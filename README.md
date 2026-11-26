@@ -107,3 +107,4 @@ L'application est accessible à l'adresse : [http://localhost:3000](http://local
 - **Fiche Produit Immersive (`/produit/[slug]`)**: Zoom sur flacon, sélection interactive des formats qui met à jour le prix et le stock instantanément, détails olfactifs et estimation personnalisée de livraison selon la wilaya choisie.
 - **Commande 1-Clic COD (`CheckoutModal`)**: Formulaire fluide sans carte bancaire, sélection de wilaya avec commune et calcul automatique du tarif domicile / stop-desk, pluie de confettis dorés et bouton direct de confirmation WhatsApp.
 - **Portail de Suivi Client (`/suivi`)**: Suivi transparent par code de référence (ex: `RED-8419`) avec étapes visuelles de préparation et d'expédition.
+

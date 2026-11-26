@@ -29,16 +29,16 @@ export function AdminOrderDetailModal({
   onClose,
   onStatusChange,
 }: AdminOrderDetailModalProps) {
-  if (!order) return null;
-
-  const [currentStatus, setCurrentStatus] = useState<OrderStatus>(order.status);
-  const [privateNotes, setPrivateNotes] = useState(order.admin_private_notes || '');
+  const [currentStatus, setCurrentStatus] = useState<OrderStatus>(order?.status || 'nouveau');
+  const [privateNotes, setPrivateNotes] = useState(order?.admin_private_notes || '');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
-  const [printMode, setPrintMode] = useState(false);
+  const [savedFeedback, setSavedFeedback] = useState(false);
 
   useEffect(() => {
+    if (!order) return;
     setCurrentStatus(order.status);
     setPrivateNotes(order.admin_private_notes || '');
+    setSavedFeedback(false);
 
     // Generate real QR code for tracking code
     QRCode.toDataURL(
@@ -50,8 +50,12 @@ export function AdminOrderDetailModal({
     );
   }, [order]);
 
+  if (!order) return null;
+
   const handleSave = () => {
     onStatusChange(order.id, currentStatus, privateNotes);
+    setSavedFeedback(true);
+    setTimeout(() => setSavedFeedback(false), 2000);
   };
 
   const handlePrint = () => {
@@ -304,10 +308,19 @@ export function AdminOrderDetailModal({
             </button>
             <button
               onClick={handleSave}
-              className="gold-button px-6 py-2 rounded-xl text-xs uppercase tracking-widest font-bold flex items-center gap-1.5"
+              className="gold-button px-6 py-2.5 rounded-xl text-xs uppercase tracking-widest font-bold flex items-center gap-1.5"
             >
-              <Save className="w-4 h-4" />
-              <span>Sauvegarder les Changements</span>
+              {savedFeedback ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Enregistré !</span>
+                </>
+              ) : (
+                <>
+                  <Save className="w-4 h-4" />
+                  <span>Sauvegarder les Changements</span>
+                </>
+              )}
             </button>
           </div>
         </div>

@@ -24,7 +24,7 @@ import { AdminOrdersBoard } from '@/components/admin/AdminOrdersBoard';
 import { AdminProductModal } from '@/components/admin/AdminProductModal';
 import { AdminOrderDetailModal } from '@/components/admin/AdminOrderDetailModal';
 import { SEED_PRODUCTS } from '@/data/seed-products';
-import { SEED_ORDERS, getOrders, getProducts, saveProduct, deleteProduct, updateOrderStatus, getStoreSettings, saveStoreSettings } from '@/lib/store-data';
+import { SEED_ORDERS, getOrders, getProducts, saveProduct, deleteProduct, updateOrderStatus, getStoreSettings, saveStoreSettings, fetchStoreSettingsFromSupabase } from '@/lib/store-data';
 import { Order, Product, OrderStatus, StoreSettings } from '@/types';
 import { ALGERIA_WILAYAS } from '@/data/wilayas';
 import { formatDZD } from '@/lib/utils';
@@ -55,7 +55,7 @@ export default function AdminPage() {
     // Load data
     getOrders().then(setOrders);
     getProducts().then(setProducts);
-    setSettings(getStoreSettings());
+    fetchStoreSettingsFromSupabase().then(setSettings);
   }, []);
 
   const handleLogout = () => {

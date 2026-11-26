@@ -1,4 +1,4 @@
-import { Order, Product, ProductVariant, StoreSettings } from '@/types';
+import { Order, Product, StoreSettings } from '@/types';
 import { SEED_PRODUCTS } from '@/data/seed-products';
 import { supabase, isSupabaseConfigured } from './supabase';
 
@@ -6,7 +6,7 @@ const PRODUCTS_STORAGE_KEY = 'oor_products_v1';
 const ORDERS_STORAGE_KEY = 'oor_orders_v1';
 const SETTINGS_STORAGE_KEY = 'oor_settings_v1';
 
-// Sample seed orders to populate the admin dashboard with realistic metrics immediately
+// Sample seed orders for standalone/local mode
 export const SEED_ORDERS: Order[] = [
   {
     id: 1001,
@@ -162,7 +162,6 @@ export const SEED_ORDERS: Order[] = [
   },
 ];
 
-// Helper to access LocalStorage safely on client
 function getFromStorage<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback;
   try {
@@ -190,9 +189,20 @@ export async function getProducts(): Promise<Product[]> {
     try {
       const { data: dbProducts, error } = await supabase
         .from('products')
-        .select('*, variants:product_variants(*)');
+        .select('*, variants:product_variants(*)')
+        .order('created_at', { ascending: false });
+
       if (!error && dbProducts && dbProducts.length > 0) {
-        return dbProducts;
+        return dbProducts.map((p: any) => ({
+          ...p,
+          rating: Number(p.rating || 4.9),
+          variants: (p.variants || []).map((v: any) => ({
+            ...v,
+            price: Number(v.price),
+            old_price: v.old_price ? Number(v.old_price) : null,
+            cost_price: v.cost_price ? Number(v.cost_price) : null,
+          })),
+        }));
       }
     } catch (e) {
       console.warn('Supabase fetch failed, falling back to local store:', e);
@@ -203,28 +213,53 @@ export async function getProducts(): Promise<Product[]> {
 }
 
 export async function getProductBySlug(slug: string): Promise<Product | null> {
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('products')
+        .select('*, variants:product_variants(*)')
+        .eq('slug', slug)
+        .maybeSingle();
+
+      if (!error && data) {
+        return {
+          ...data,
+          rating: Number(data.rating || 4.9),
+          variants: (data.variants || []).map((v: any) => ({
+            ...v,
+            price: Number(v.price),
+            old_price: v.old_price ? Number(v.old_price) : null,
+            cost_price: v.cost_price ? Number(v.cost_price) : null,
+          })),
+        };
+      }
+    } catch (e) {
+      console.warn('Supabase product slug fetch fallback:', e);
+    }
+  }
+
   const products = await getProducts();
   return products.find((p) => p.slug === slug) || null;
 }
 
 export async function saveProduct(product: Product): Promise<Product> {
+  const productId = product.id || `prod-${Date.now()}`;
+  const normalizedProduct: Product = {
+    ...product,
+    id: productId,
+    updated_at: new Date().toISOString(),
+  };
+
   const products = await getProducts();
-  const existingIdx = products.findIndex((p) => p.id === product.id);
+  const existingIdx = products.findIndex((p) => p.id === productId);
 
   let updatedProducts: Product[];
   if (existingIdx >= 0) {
     updatedProducts = [...products];
-    updatedProducts[existingIdx] = {
-      ...product,
-      updated_at: new Date().toISOString(),
-    };
+    updatedProducts[existingIdx] = normalizedProduct;
   } else {
     updatedProducts = [
-      {
-        ...product,
-        id: product.id || `prod-${Date.now()}`,
-        created_at: new Date().toISOString(),
-      },
+      { ...normalizedProduct, created_at: new Date().toISOString() },
       ...products,
     ];
   }
@@ -233,19 +268,37 @@ export async function saveProduct(product: Product): Promise<Product> {
 
   if (isSupabaseConfigured && supabase) {
     try {
-      const { variants, ...prodWithoutVariants } = product;
-      await supabase.from('products').upsert(prodWithoutVariants);
-      if (variants && variants.length > 0) {
-        await supabase.from('product_variants').upsert(
-          variants.map((v) => ({ ...v, product_id: product.id }))
-        );
+      const { variants, ...prodWithoutVariants } = normalizedProduct;
+      const { error: prodError } = await supabase
+        .from('products')
+        .upsert(prodWithoutVariants);
+
+      if (prodError) {
+        console.error('Supabase product upsert error:', prodError);
+      } else if (variants && variants.length > 0) {
+        // Replace variants cleanly so deletions/edits stay synced
+        await supabase.from('product_variants').delete().eq('product_id', productId);
+        const variantsPayload = variants.map((v, idx) => ({
+          product_id: productId,
+          volume_ml: v.volume_ml,
+          type: v.type,
+          price: v.price,
+          old_price: v.old_price ?? null,
+          cost_price: v.cost_price ?? null,
+          stock_quantity: v.stock_quantity,
+          sku: v.sku || `${productId.slice(0, 8)}-${v.volume_ml}-${idx + 1}`.toUpperCase(),
+        }));
+        const { error: varError } = await supabase
+          .from('product_variants')
+          .insert(variantsPayload);
+        if (varError) console.error('Supabase variants insert error:', varError);
       }
     } catch (e) {
       console.error('Error saving to Supabase:', e);
     }
   }
 
-  return product;
+  return normalizedProduct;
 }
 
 export async function deleteProduct(productId: string): Promise<boolean> {
@@ -274,8 +327,14 @@ export async function getOrders(): Promise<Order[]> {
         .from('orders')
         .select('*')
         .order('created_at', { ascending: false });
-      if (!error && data && data.length > 0) {
-        return data;
+
+      if (!error && data) {
+        return data.map((o: any) => ({
+          ...o,
+          shipping_cost: Number(o.shipping_cost),
+          subtotal: Number(o.subtotal),
+          total_amount: Number(o.total_amount),
+        }));
       }
     } catch (e) {
       console.warn('Supabase orders fetch fallback:', e);
@@ -286,31 +345,67 @@ export async function getOrders(): Promise<Order[]> {
 }
 
 export async function getOrderByTracking(code: string): Promise<Order | null> {
-  const orders = await getOrders();
   const cleanCode = code.trim().toUpperCase();
+
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('orders')
+        .select('*')
+        .ilike('tracking_code', cleanCode)
+        .maybeSingle();
+
+      if (!error && data) {
+        return {
+          ...data,
+          shipping_cost: Number(data.shipping_cost),
+          subtotal: Number(data.subtotal),
+          total_amount: Number(data.total_amount),
+        };
+      }
+    } catch (e) {
+      console.warn('Supabase tracking lookup fallback:', e);
+    }
+  }
+
+  const orders = await getOrders();
   return orders.find((o) => o.tracking_code.toUpperCase() === cleanCode) || null;
 }
 
 export async function createOrder(orderData: Omit<Order, 'id' | 'created_at'>): Promise<Order> {
-  const newOrder: Order = {
+  let savedOrder: Order = {
     ...orderData,
     id: Date.now(),
     created_at: new Date().toISOString(),
   };
 
-  const existingOrders = await getOrders();
-  const updatedOrders = [newOrder, ...existingOrders];
-  setToStorage(ORDERS_STORAGE_KEY, updatedOrders);
-
   if (isSupabaseConfigured && supabase) {
     try {
-      await supabase.from('orders').insert([newOrder]);
+      const { data, error } = await supabase
+        .from('orders')
+        .insert([orderData])
+        .select()
+        .single();
+
+      if (!error && data) {
+        savedOrder = {
+          ...data,
+          shipping_cost: Number(data.shipping_cost),
+          subtotal: Number(data.subtotal),
+          total_amount: Number(data.total_amount),
+        };
+      } else if (error) {
+        console.error('Supabase order insert error:', error);
+      }
     } catch (e) {
       console.error('Supabase order creation error:', e);
     }
   }
 
-  return newOrder;
+  const existingOrders = getFromStorage<Order[]>(ORDERS_STORAGE_KEY, SEED_ORDERS);
+  setToStorage(ORDERS_STORAGE_KEY, [savedOrder, ...existingOrders]);
+
+  return savedOrder;
 }
 
 export async function updateOrderStatus(
@@ -318,7 +413,7 @@ export async function updateOrderStatus(
   newStatus: Order['status'],
   privateNotes?: string
 ): Promise<boolean> {
-  const orders = await getOrders();
+  const orders = getFromStorage<Order[]>(ORDERS_STORAGE_KEY, SEED_ORDERS);
   const updated = orders.map((o) => {
     if (String(o.id) === String(orderId) || o.tracking_code === String(orderId)) {
       return {
@@ -330,14 +425,17 @@ export async function updateOrderStatus(
     }
     return o;
   });
-
   setToStorage(ORDERS_STORAGE_KEY, updated);
 
   if (isSupabaseConfigured && supabase) {
     try {
-      const updates: any = { status: newStatus, updated_at: new Date().toISOString() };
+      const updates: Record<string, any> = {
+        status: newStatus,
+        updated_at: new Date().toISOString(),
+      };
       if (privateNotes !== undefined) updates.admin_private_notes = privateNotes;
-      await supabase.from('orders').update(updates).eq('id', orderId);
+      const { error } = await supabase.from('orders').update(updates).eq('id', orderId);
+      if (error) console.error('Supabase update status error:', error);
     } catch (e) {
       console.error('Supabase update status error:', e);
     }
@@ -351,17 +449,17 @@ export async function updateOrderStatus(
 // ------------------------------------------------------------------------------
 const DEFAULT_SETTINGS: StoreSettings = {
   announcement_bar: {
-    text: "✨ LIVRAISON EXPRESS 58 WILAYAS (ALGER 24H) | 100% PARFUMS ORIGINAUX CERTIFIÉS | PAIEMENT À LA LIVRAISON",
+    text: 'LIVRAISON GRATUITE SUR ALGER DÈS 30 000 DZD • 100% PARFUMS ORIGINAUX CERTIFIÉS • PAIEMENT À LA LIVRAISON',
     enabled: true,
   },
   contact_info: {
-    phone: "+213 555 12 34 56",
-    whatsapp: "213555123456",
-    instagram: "@original.only.redouane",
-    address: "Boutique N°14, Centre Commercial El Qods, Chéraga, Alger",
+    phone: '+213 555 12 34 56',
+    whatsapp: '213555123456',
+    instagram: '@original.only.redouane',
+    address: 'Boutique N°14, Centre Commercial El Qods, Chéraga, Alger',
   },
   admin_pin: {
-    pin: "redouane2025",
+    pin: 'redouane2025',
   },
 };
 
@@ -369,7 +467,40 @@ export function getStoreSettings(): StoreSettings {
   return getFromStorage<StoreSettings>(SETTINGS_STORAGE_KEY, DEFAULT_SETTINGS);
 }
 
-export function saveStoreSettings(settings: StoreSettings): void {
-  setToStorage(SETTINGS_STORAGE_KEY, settings);
+export async function fetchStoreSettingsFromSupabase(): Promise<StoreSettings> {
+  const local = getStoreSettings();
+  if (!isSupabaseConfigured || !supabase) return local;
+
+  try {
+    const { data, error } = await supabase.from('store_settings').select('*');
+    if (!error && data && data.length > 0) {
+      const merged = { ...local };
+      for (const row of data) {
+        if (row.key === 'announcement_bar') merged.announcement_bar = row.value;
+        if (row.key === 'contact_info') merged.contact_info = row.value;
+        if (row.key === 'admin_pin') merged.admin_pin = row.value;
+      }
+      setToStorage(SETTINGS_STORAGE_KEY, merged);
+      return merged;
+    }
+  } catch (e) {
+    console.warn('Supabase settings fetch fallback:', e);
+  }
+  return local;
 }
 
+export async function saveStoreSettings(settings: StoreSettings): Promise<void> {
+  setToStorage(SETTINGS_STORAGE_KEY, settings);
+
+  if (isSupabaseConfigured && supabase) {
+    try {
+      await supabase.from('store_settings').upsert([
+        { key: 'announcement_bar', value: settings.announcement_bar },
+        { key: 'contact_info', value: settings.contact_info },
+        { key: 'admin_pin', value: settings.admin_pin },
+      ]);
+    } catch (e) {
+      console.error('Supabase settings save error:', e);
+    }
+  }
+}
